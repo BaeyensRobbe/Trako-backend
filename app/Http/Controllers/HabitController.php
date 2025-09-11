@@ -8,20 +8,49 @@ use Carbon\Carbon;
 
 class HabitController extends Controller
 {
-    public function index()
+
+public function index(Request $request)
 {
     $user = auth()->user();
+
+    // Optional: allow passing a date to check 'done' for that day
+    $selectedDate = $request->input('date') 
+        ? \Carbon\Carbon::parse($request->input('date'))->startOfDay() 
+        : \Carbon\Carbon::today()->startOfDay();
 
     // Load habits with all completions
     $habits = $user->habits()->with('completions')->get();
 
-    // Add `done` boolean
-    $habits->each(function ($habit) {
-        $habit->done = $habit->completions->isNotEmpty();
+    // Add `done` boolean and `streak` dynamically
+    $habits->each(function ($habit) use ($selectedDate) {
+        // Convert completions to Carbon dates
+        $completionDates = $habit->completions
+            ->pluck('completed_at')
+            ->map(fn($d) => \Carbon\Carbon::parse($d)->startOfDay())
+            ->sortDesc();
+
+        // Check if habit is done for the selected date
+        $habit->done = $completionDates->contains(fn($d) => $d->eq($selectedDate));
+
+        // Calculate streak backwards from selected date
+        $streak = 0;
+        $currentDate = $selectedDate->copy();
+
+        foreach ($completionDates as $date) {
+            if ($date->eq($currentDate)) {
+                $streak++;
+                $currentDate->subDay();
+            } elseif ($date->lt($currentDate)) {
+                break; // streak broken
+            }
+        }
+
+        $habit->streak = $streak;
     });
 
     return response()->json($habits);
 }
+
 
     public function today()
     {
@@ -96,12 +125,17 @@ class HabitController extends Controller
     }
 
     public function destroy(Habit $habit)
-    {
-        $this->authorize('delete', $habit);
+{
+    $user = auth()->user();
 
-        $habit->delete();
-        return response()->json(['message' => 'Habit deleted']);
+    if ($habit->user_id !== $user->id) {
+        return response()->json(['message' => 'Forbidden'], 403);
     }
+
+    $habit->delete();
+
+    return response()->json(['message' => 'Habit deleted']);
+}
 
     public function destroyAll(Request $request)
     {
